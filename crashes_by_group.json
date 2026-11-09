@@ -1,0 +1,58 @@
+[
+  {
+    "vehicle_type": "PASSENGER",
+    "crash_count": 1526
+  },
+  {
+    "vehicle_type": "SPORT UTILITY VEHICLE (SUV)",
+    "crash_count": 449
+  },
+  {
+    "vehicle_type": "PICKUP",
+    "crash_count": 96
+  },
+  {
+    "vehicle_type": "VAN/MINI-VAN",
+    "crash_count": 93
+  },
+  {
+    "vehicle_type": "OTHER",
+    "crash_count": 27
+  },
+  {
+    "vehicle_type": "BUS OVER 15 PASS.",
+    "crash_count": 26
+  },
+  {
+    "vehicle_type": "TRUCK - SINGLE UNIT",
+    "crash_count": 22
+  },
+  {
+    "vehicle_type": "MOPED OR MOTORIZED BICYCLE",
+    "crash_count": 5
+  },
+  {
+    "vehicle_type": "TRACTOR W/ SEMI-TRAILER",
+    "crash_count": 4
+  },
+  {
+    "vehicle_type": "BUS UP TO 15 PASS.",
+    "crash_count": 3
+  },
+  {
+    "vehicle_type": "MOTORCYCLE (OVER 150CC)",
+    "crash_count": 3
+  },
+  {
+    "vehicle_type": "TRACTOR W/O SEMI-TRAILER",
+    "crash_count": 2
+  },
+  {
+    "vehicle_type": "MOTOR DRIVEN CYCLE",
+    "crash_count": 1
+  },
+  {
+    "vehicle_type": "OTHER VEHICLE WITH TRAILER",
+    "crash_count": 1
+  }
+]
