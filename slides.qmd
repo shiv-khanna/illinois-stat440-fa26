@@ -1,0 +1,376 @@
+---
+title: "Does Travel Hurt Away Teams?"
+subtitle: "Distance, time zones and home advantage in Major League Soccer"
+author: "Shiv Khanna"
+institute: "STAT 440: Statistical Data Management | Fall 2026"
+date: today
+format:
+  revealjs:
+    theme: simple
+    slide-number: true
+    width: 1280
+    height: 720
+    margin: 0.06
+    transition: fade
+    embed-resources: true
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+library(dplyr)
+library(readr)
+library(ggplot2)
+library(knitr)
+library(maps)   
+
+blue <- "#1b6ca8"; orange <- "#e07b39"; grey <- "#b0b7bf"
+theme_set(theme_minimal(base_size = 18) +
+            theme(panel.grid.minor = element_blank(), plot.margin = margin(4, 8, 4, 4)))
+
+#data
+DATA_URL <- "https://raw.githubusercontent.com/shiv-khanna/illinois-stat440-fa26/main/data/processed/"
+
+read_data <- function(file) {
+  read_csv(paste0(DATA_URL, file), show_col_types = FALSE)
+}
+m  <- read_data("matches_enriched.csv")
+st <- read_data("stadiums.csv")
+
+bin_labels <- c("<250", "250-750", "750-1,500", "1,500-2,500", "2,500+")
+tz_labels  <- c("2+ zones west", "1 zone west", "Same zone", "1 zone east", "2+ zones east")
+
+m <- m |>
+  mutate(date = as.Date(date), away_gd = -gd,
+         dist_bin = cut(dist_miles, c(-Inf, 250, 750, 1500, 2500, Inf), labels = bin_labels, right = FALSE),
+         tz_cat = factor(case_when(tz_east <= -2 ~ tz_labels[1], tz_east == -1 ~ tz_labels[2],
+                                   tz_east == 0 ~ tz_labels[3], tz_east == 1 ~ tz_labels[4],
+                                   TRUE ~ tz_labels[5]), levels = tz_labels))
+
+fmt <- function(x, d = 2) formatC(x, format = "f", digits = d, big.mark = ",")
+pct <- function(x, d = 1) paste0(fmt(100 * x, d), "%")
+
+# headline facts 
+n_m     <- nrow(m)
+yrs     <- range(m$season)
+n_seas  <- n_distinct(m$season)
+n_clubs <- n_distinct(c(m$home, m$away))
+avg_mi  <- mean(m$dist_miles)
+far     <- m |> slice_max(dist_miles, n = 1, with_ties = FALSE)
+home_win <- mean(m$gd > 0); draw <- mean(m$gd == 0); away_win <- mean(m$gd < 0)
+home_gd  <- mean(m$gd)
+by_season <- m |> group_by(season) |> summarise(home_win = mean(gd > 0), .groups = "drop")
+
+trav <- m |> group_by(team = away) |>
+  summarise(avg_miles = mean(dist_miles), total_miles = sum(dist_miles),
+            ppg = mean(away_pts), trips = n(), .groups = "drop") |>
+  arrange(desc(avg_miles))
+
+# regression models
+model_df <- m |>
+  mutate(home_ts = paste(home, season), away_ts = paste(away, season),
+         tz_east_hrs = pmax(tz_east, 0), tz_west_hrs = pmax(-tz_east, 0),
+         d_linear = dist_miles / 1000, d_log2 = log2(dist_miles + 1),
+         d_long = as.numeric(dist_miles > 1500))
+
+fit_spec <- function(spec, fe = TRUE) {
+  df <- model_df
+  df$dist_term <- df[[c(linear = "d_linear", log2 = "d_log2", long = "d_long")[[spec]]]]
+  rhs <- "dist_term + tz_east_hrs + tz_west_hrs + rest_diff"
+  if (fe) rhs <- paste(rhs, "+ factor(home_ts) + factor(away_ts)")
+  mod <- lm(as.formula(paste("gd ~", rhs)), data = df)
+  cf  <- summary(mod)$coefficients
+  keep <- c("dist_term", "tz_east_hrs", "tz_west_hrs", "rest_diff")
+  tq <- qt(0.975, mod$df.residual)
+  tibble(spec = spec, fe = fe, term = keep, estimate = cf[keep, 1], se = cf[keep, 2], p = cf[keep, 4]) |>
+    mutate(lo = estimate - tq * se, hi = estimate + tq * se)
+}
+main_fit <- fit_spec("linear", TRUE)
+main <- main_fit |> filter(term == "dist_term")
+robust <- bind_rows(fit_spec("linear", TRUE), fit_spec("log2", TRUE), fit_spec("long", TRUE),
+                    fit_spec("linear", FALSE)) |>
+  filter(term == "dist_term")
+naive <- robust |> filter(!fe)
+spec_lab <- c(linear = "Per 1,000 miles", log2 = "Per doubling of distance", long = "Long trip (>1,500 mi)")
+
+sig <- main$p < 0.05
+```
+
+## Narrative: why this matters {.smaller}
+
+- MLS teams play across **four time zones** in the U.S. and Canada. The longest trip in the data is **`r fmt(far$dist_miles, 0)` miles** (`r far$away` at `r far$home`).
+- Clubs, coaches and fans often assume that long trips and jet lag cost visiting teams points.
+- If that is true, schedules and travel policy are worth real money; if not, teams may be over-investing in solutions to a small problem.
+- It raises the question: **how large is the travel effect once we separate it from team quality?**
+
+## Narrative: the questions we answer
+
+1. How big is home advantage in MLS, and has it changed over time?
+2. Which clubs travel the farthest, and do they get worse results on the road?
+3. Do results fall as trip **distance** grows, or when a team crosses **time zones**?
+4. After controlling for how good each team is, is there still a **travel penalty**?
+
+## Data: sources {.smaller}
+
+::: columns
+::: {.column width="50%"}
+**Match results**
+
+- football-data.co.uk, MLS file (free CSV)
+- One row per match: season, date, home, away, goals
+:::
+
+::: {.column width="50%"}
+**Stadium locations**
+
+- GitHub repository `gavinr/usa-soccer` (compiled from Wikipedia)
+- Latitude and longitude for all 30 current MLS clubs
+:::
+:::
+
+Time zones for each club were added by hand (30 rows) and checked against each stadium's city.
+
+## Data: size and scope {.smaller}
+
+- **`r fmt(n_m, 0)`** regular-season matches across **`r n_seas`** seasons (`r yrs[1]`-`r yrs[2]`, 2020 excluded) and **`r n_clubs`** clubs
+- Average trip: **`r fmt(avg_mi, 0)` miles**; longest trip: **`r fmt(far$dist_miles, 0)` miles**
+
+```{r}
+m |> group_by(season) |>
+  summarise(Matches = n(), Clubs = n_distinct(c(home, away)), .groups = "drop") |>
+  tidyr::pivot_longer(-season, names_to = " ", values_to = "value") |>
+  tidyr::pivot_wider(names_from = season, values_from = value) |>
+  kable(align = paste(rep("c", n_seas + 1), collapse = ""))
+```
+
+## Data: key variables {.smaller}
+
+```{r}
+tribble(
+  ~Variable, ~Meaning, ~Source,
+  "gd", "Home goal difference (home goals minus away goals)", "Results",
+  "away_pts / home_pts", "Points earned (3 win, 1 draw, 0 loss)", "Derived",
+  "dist_miles", "Great-circle miles from visitor's stadium to host stadium", "Derived (haversine)",
+  "tz_east", "Visitor's time-zone shift in hours (+ east, - west)", "Derived",
+  "home_rest / away_rest", "Days since each club's previous league match (cap 14)", "Derived",
+  "rest_diff", "Home rest minus away rest", "Derived"
+) |> kable()
+```
+
+## Data: limitations {.smaller}
+
+- **Straight-line distance**, not actual routes; charter flights and multi-city road trips are ignored.
+- **Rest days use league games only**: no U.S. Open Cup, Leagues Cup or CONCACAF matches in the source.
+- **2020 excluded** (Florida bubble and home-market schedule); 2021 had early-season attendance limits.
+- **Current stadium coordinates** are used for all seasons (small error for clubs that moved).
+- **Observational data**: scheduling is not random, so results are associations, not proven causal effects.
+
+## ETL: Extract
+
+- **Results:** downloaded the MLS CSV from football-data.co.uk with `download.file()`
+- **Stadiums:** downloaded the club coordinates CSV from GitHub
+- Raw files are saved untouched in `data/raw/`, and the script skips downloads that already exist
+- Everything runs from one script (`01_etl.R`), so the whole pipeline is reproducible
+
+## ETL: Transform (cleaning) {.smaller}
+
+- **Harmonise club names:** the results file says "Atlanta Utd", the stadium file says "Atlanta United FC". Names are normalised, then mapped with a small alias table; the script stops and lists any name it cannot match.
+- **Remove playoffs:** a playoff match is a club's 35th or later game, so only matches where both clubs are at or below game 34 are kept.
+- **Sanity check:** kept matches should equal clubs x 34 / 2 in every season.
+
+```{r}
+m |> group_by(season) |>
+  summarise(Matches = n(), Clubs = n_distinct(c(home, away)), .groups = "drop") |>
+  mutate(Expected = Clubs * 34 / 2) |>
+  select(season, Matches, Expected) |>
+  tidyr::pivot_longer(-season, names_to = " ", values_to = "value") |>
+  tidyr::pivot_wider(names_from = season, values_from = value) |>
+  kable(align = paste(rep("c", n_seas + 1), collapse = ""))
+```
+
+## ETL: Transform (feature engineering)
+
+```r
+haversine_mi <- function(lat1, lon1, lat2, lon2) {
+  r <- 3958.8; rad <- pi / 180
+  a <- sin((lat2 - lat1) * rad / 2)^2 +
+       cos(lat1 * rad) * cos(lat2 * rad) * sin((lon2 - lon1) * rad / 2)^2
+  2 * r * asin(pmin(1, sqrt(a)))
+}
+dist_miles = haversine_mi(a_lat, a_lon, h_lat, h_lon)   # visitor -> host
+tz_east    = h_tz - a_tz                                # + = visitor travelled east
+rest       = as.integer(date - lag(date))               # per club, per season
+```
+
+Three features per match: **distance**, **time-zone shift** and **rest days**.
+
+## ETL: Load
+
+- Three analysis tables written to `data/processed/`:
+  - `matches_enriched.csv`: one row per match with all features
+  - `team_season_travel.csv`: miles and points per club-season
+  - `stadiums.csv`: coordinates and time zones for the map
+- The same files feed **this deck** and the **Shiny dashboard**, so every number matches
+- Quality checks run on every load: name matching, date parsing, and games per club
+
+## ETL: Visualization, where the clubs are {.smaller}
+
+```{r}
+#| fig-width: 11
+#| fig-height: 4.0
+us_map  <- map_data("state")
+can_map <- map_data("world", region = "Canada")
+ts_map <- trav |> left_join(st |> select(team, lat, lon), by = "team")
+ggplot() +
+  geom_polygon(data = us_map,  aes(long, lat, group = group), fill = "#f3f3f3", colour = "#c4c4c4", linewidth = 0.2) +
+  geom_polygon(data = can_map, aes(long, lat, group = group), fill = "#f3f3f3", colour = "#c4c4c4", linewidth = 0.2) +
+  geom_point(data = ts_map, aes(lon, lat, size = avg_miles), shape = 21, fill = blue, colour = "#1f3d57", alpha = 0.7) +
+  scale_size_area(max_size = 10, name = "Avg away\ntrip (miles)") +
+  coord_quickmap(xlim = c(-127, -64), ylim = c(24, 52)) +
+  theme_void(base_size = 16)
+```
+
+Dot size = the club's average away trip. West-coast and Canadian clubs sit at the edges of the map.
+
+## ETL: Visualization, how far visitors travel
+
+```{r}
+#| fig-width: 11
+#| fig-height: 4.1
+ggplot(m, aes(dist_miles)) +
+  geom_histogram(binwidth = 100, fill = blue, colour = "white") +
+  geom_vline(xintercept = avg_mi, colour = orange, linewidth = 1.2, linetype = "dashed") +
+  annotate("text", x = avg_mi + 60, y = Inf, vjust = 1.6, hjust = 0, colour = orange, size = 6,
+           label = paste0("Average: ", fmt(avg_mi, 0), " miles")) +
+  labs(x = "Trip distance (miles)", y = "Matches")
+```
+
+## Discovery 1: home advantage is large {.smaller}
+
+```{r}
+#| fig-width: 11
+#| fig-height: 3.5
+m |> group_by(season) |>
+  summarise(`Home win` = mean(gd > 0), Draw = mean(gd == 0), `Away win` = mean(gd < 0), .groups = "drop") |>
+  tidyr::pivot_longer(-season, names_to = "Result", values_to = "share") |>
+  mutate(Result = factor(Result, levels = c("Away win", "Draw", "Home win")), season = factor(season)) |>
+  ggplot(aes(season, share, fill = Result)) +
+  geom_col() +
+  scale_fill_manual(values = c("Home win" = blue, "Draw" = grey, "Away win" = orange)) +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = NULL, y = "Share of matches", fill = NULL) + theme(legend.position = "top")
+```
+
+Home teams win **`r pct(home_win)`** of matches and visitors **`r pct(away_win)`**; the average home goal difference is **`r sprintf("%+.2f", home_gd)`**. By season, home wins range from `r pct(min(by_season$home_win))` to `r pct(max(by_season$home_win))`.
+
+## Discovery 2: who travels the most? {.smaller}
+
+```{r}
+#| fig-width: 11
+#| fig-height: 3.5
+trav |> slice_head(n = 8) |>
+  mutate(team = reorder(team, avg_miles)) |>
+  ggplot(aes(team, avg_miles)) +
+  geom_col(fill = blue) +
+  geom_text(aes(label = fmt(avg_miles, 0)), hjust = 1.1, colour = "white", size = 6) +
+  coord_flip() + labs(x = NULL, y = "Average away trip (miles)")
+```
+
+**`r trav$team[1]`** has the longest average trip (`r fmt(trav$avg_miles[1], 0)` miles) and **`r trav$team[nrow(trav)]`** the shortest (`r fmt(trav$avg_miles[nrow(trav)], 0)`).
+
+## Discovery 3: results by trip distance (raw) {.smaller}
+
+```{r}
+#| fig-width: 11
+#| fig-height: 3.5
+d <- m |> group_by(dist_bin) |>
+  summarise(n = n(), ppg = mean(away_pts), se = sd(away_pts) / sqrt(n()), .groups = "drop") |>
+  mutate(lab = factor(paste0(dist_bin, " mi\n(n=", n, ")"), levels = paste0(dist_bin, " mi\n(n=", n, ")")))
+ggplot(d, aes(lab, ppg)) +
+  geom_col(fill = blue) +
+  geom_errorbar(aes(ymin = ppg - se, ymax = ppg + se), width = 0.25) +
+  labs(x = "Trip distance", y = "Visitor points per game")
+```
+
+Visitors average **`r fmt(d$ppg[1], 2)`** points on the shortest trips and **`r fmt(d$ppg[nrow(d)], 2)`** on the longest. These are raw averages, not controlling for team quality. Error bars show one standard error.
+
+## Discovery 4: time zones {.smaller}
+
+```{r}
+#| fig-width: 10
+#| fig-height: 3.1
+d <- m |> group_by(tz_cat) |>
+  summarise(n = n(), se = sd(gd) / sqrt(n()), gd = mean(gd), .groups = "drop") |>
+  mutate(lab_txt = paste0(scales::label_wrap(10)(as.character(tz_cat)), "\n(n=", n, ")"),
+         lab = factor(lab_txt, levels = lab_txt))
+ggplot(d, aes(lab, gd)) +
+  geom_hline(yintercept = 0, colour = "grey50") +
+  geom_col(fill = orange) +
+  geom_errorbar(aes(ymin = gd - se, ymax = gd + se), width = 0.25) +
+  labs(x = "Visitor's time-zone shift", y = "Home goal diff.") +
+  theme(axis.text.x = element_text(size = 13))
+```
+
+Home goal difference by how many time zones the visitor crossed (positive = home side wins by more). Error bars show one standard error.
+
+## Discovery 5: controlling for team strength {.smaller}
+
+```{r}
+#| fig-width: 11
+#| fig-height: 3.4
+labs_map <- c(dist_term = "Distance (per 1,000 mi)", tz_east_hrs = "Travel east (per zone)",
+              tz_west_hrs = "Travel west (per zone)", rest_diff = "Rest advantage (per day)")
+main_fit |> mutate(label = factor(labs_map[term], levels = rev(labs_map))) |>
+  ggplot(aes(estimate, label)) +
+  geom_vline(xintercept = 0, linetype = "dashed", colour = "grey50") +
+  geom_pointrange(aes(xmin = lo, xmax = hi), colour = blue, linewidth = 1, size = 0.9) +
+  labs(x = "Effect on home goal difference (goals), 95% CI", y = NULL)
+```
+
+With team-season fixed effects, distance is `r sprintf("%+.2f", main$estimate)` goals per 1,000 miles (95% CI `r sprintf("%.2f", main$lo)` to `r sprintf("%.2f", main$hi)`, p = `r sprintf("%.3f", main$p)`), which is **`r if (sig) "statistically significant" else "not statistically distinguishable from zero"`**.
+
+## Discovery 6: is the result robust? {.smaller}
+
+```{r}
+robust |>
+  mutate(Specification = spec_lab[spec],
+         Controls = ifelse(fe, "Team-season fixed effects", "None (naive)"),
+         Estimate = sprintf("%+.3f", estimate),
+         `95% CI` = sprintf("%.3f to %.3f", lo, hi),
+         `p-value` = sprintf("%.3f", p)) |>
+  select(Specification, Controls, Estimate, `95% CI`, `p-value`) |>
+  kable(align = "llccc")
+```
+
+Outcome is home goal difference; a positive estimate means a larger home advantage. Comparing the naive row with the fixed-effects rows shows how much team quality matters when measuring travel.
+
+## Conclusions: implications {.smaller}
+
+- **Home advantage is real and large:** `r sprintf("%+.2f", home_gd)` goals per match on average; home teams win `r pct(home_win)` of matches.
+- `r if (sig) sprintf("Longer trips are associated with a bigger home advantage: %+.2f goals per 1,000 miles (95%% CI %.2f to %.2f, p = %.3f).", main$estimate, main$lo, main$hi, main$p) else sprintf("We find no statistically reliable travel penalty. The estimate (%+.2f goals per 1,000 miles) %s, but its 95%% CI (%.2f to %.2f) includes zero.", main$estimate, if (main$estimate > 0) "points the expected way (visitors do slightly worse on longer trips)" else "points the opposite way (visitors do slightly better on longer trips)", main$lo, main$hi)`
+- `r sprintf("At the average trip of %s miles, the 95%% CI for the distance effect runs from %+.2f to %+.2f goals, compared with %+.2f goals of home advantage overall.", fmt(avg_mi, 0), main$lo * avg_mi / 1000, main$hi * avg_mi / 1000, home_gd)`
+- `r sprintf("Controls matter: without team-strength controls the estimate is %+.2f goals per 1,000 miles; with team-season fixed effects it is %+.2f.", naive$estimate, main$estimate)`
+
+## Conclusions: recommendations {.smaller}
+
+- **Analysts and forecasters:** treat travel as one input among many; do not add a large distance adjustment unless the evidence supports it.
+- **Clubs:** spend travel-recovery budgets where evidence is strongest rather than assuming distance is the main driver of road results.
+- **Researchers:** control for team strength (fixed effects or ratings) before attributing road results to travel.
+- **Caution:** this is an association from observational schedules, not a randomised experiment.
+
+## Conclusions: future work
+
+- Add **Leagues Cup, U.S. Open Cup and CONCACAF** games for a complete rest and fatigue measure
+- Use **actual flight routes** and itineraries, and model **consecutive road trips**
+- Add **altitude** (Denver, Salt Lake), **turf vs grass** and **attendance** as extra controls
+- Fit a **Poisson goals model** and extend to other leagues for comparison
+
+## Explore the data yourself
+
+- Interactive Shiny dashboard: [**shivk.shinyapps.io/Shiv_STAT_440_Final_Portfolio**](https://shivk.shinyapps.io/Shiv_STAT_440_Final_Portfolio/){target="_blank"}
+- Filter by season, club, distance and time-zone shift; view the map, tables and the regression
+- Code and data: [**github.com/shiv-khanna/illinois-stat440-fa26**](https://github.com/shiv-khanna/illinois-stat440-fa26){target="_blank"}
+
